@@ -24,7 +24,7 @@ loning into 'floatbuttonmemo'…
 error: server certificate verification failed. CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none while accessing https://github.com/cleverchap/floatbuttonmemo.git/info/refs
 fatal: HTTP request failed
 ```
-解决办法：
+> 解决办法：
 ```
 git config --global http.sslVerify false
 http://blog.csdn.net/gdfsbingfeng/article/details/49947001
