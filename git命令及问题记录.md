@@ -31,4 +31,5 @@ http://blog.csdn.net/gdfsbingfeng/article/details/49947001
 ```
 5. @符号怎么办
 > @用%40代替就行
-
+6. 使用git log查看一段代码的修改记录
+git log -L100,130:src/com/example.java
