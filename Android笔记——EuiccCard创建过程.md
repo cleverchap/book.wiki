@@ -90,6 +90,11 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\UiccContro
         if (DBG) log("Received EVENT_GET_ICC_STATUS_DONE");
         onGetIccCardStatusDone(ar, phoneId);
         break;
+
+    private synchronized void onGetIccCardStatusDone(AsyncResult ar, Integer index) {
+        // ...
+        mUiccSlots[slotId].update(mCis[index], status, index);
+
 ```
 4. 这里有一个比较有意思的事，在Google最新的Master分支代码，有一个和这个很像的case EVENT_GET_SLOT_STATUS_DONE -> onGetSlotStatusDone(); 经过分析代码，找到了一个新类：IccSlotStatus。该类包含了IccCardStatus，并且新增了一些字段，如atr、iccid、eid等。该类定义如下：
 ```
@@ -111,4 +116,11 @@ public class IccSlotStatus {
     public String     iccid;
     public String     eid;
 ```
-但是Google相关的并没有准备好（如UiccSlot中的update方法还没有创建EuiccCard或者UiccCard类）。
+但是Google相关的代码并没有准备好（如UiccSlot中的update方法还没有创建EuiccCard或者UiccCard类）。这里感觉Google是想用这个新类替代老的IccCardStatus。这里暂时不管它，继续看IccCardStatus更新的流程。
+```
+    public void update(CommandsInterface ci, IccSlotStatus iss) {
+        // ...
+        // TODO: (b/79432584) Create UiccCard or EuiccCard object here.
+        // Right now It's OK not creating it because Card status update will do it.
+        // But we should really make them symmetric.
+```
