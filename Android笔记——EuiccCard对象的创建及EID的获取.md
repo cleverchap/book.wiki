@@ -178,7 +178,7 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\UiccSlot.j
         }
     }
 ```
-7. 新建`EuiccCard`对象。
+7. 新建`EuiccCard`对象。新版的`Radio`，`IccCardStatus`自带`EID`消息，不用查询；旧版的不带，需要查询。`Google`在P版本上`Radio`版本号是`1.1`，就不带这个`EID`。这段代码也是P版本后期（`master`分支）加上来的。
 ```
 frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\EuiccCard.java
    public EuiccCard(Context c, CommandsInterface ci, IccCardStatus ics, int phoneId, Object lock) {
@@ -186,7 +186,13 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\Euic
         // TODO: Set supportExtendedApdu based on ATR. // 这个TODO不要忘记，是个坑
         mApduSender = new ApduSender(ci, ISD_R_AID, false /* supportExtendedApdu */);
 
-        loadEidAndNotifyRegistrants(); // <--
+        if (TextUtils.isEmpty(ics.eid)) {
+            loge("no eid given in constructor for phone " + phoneId);
+            loadEidAndNotifyRegistrants();  // <-- 如果EID为空（IccCardStatus未携带，一般是因为Radio版本不满足），则去向ESIM卡查询EID
+        } else {
+            mEid = ics.eid; // Radio版本大于等于1.2，IccCardStatus自带EID消息
+            mCardId = ics.eid;
+        }
     }
     
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
@@ -211,7 +217,7 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\Euic
                 Rlog.e(LOG_TAG, "Failed loading eid", e);
             }
         };
-        getEid(cardCb, euiccMainThreadHandler);
+        getEid(cardCb, euiccMainThreadHandler); // <--
     }
 ```
 8. 一路走过来，一直调到`ApduSender`里的`send`方法。第一步在`mOpenChannel.invoke()`里面OpenChannel。
@@ -226,7 +232,7 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu
             @Override
             public void onResult(IccOpenLogicalChannelResponse openChannelResponse) {
                 sendCommand(builder.getCommands(), 0 /* index */, resultCallback, handler); // 见下第11条
-        }, handler);
+        }, handler); // <--
 ```
 9. `AsyncMessageInvocation`是一个抽象类，具体的实现类是在`OpenLogicalChannelInvocation`里。
 ```
@@ -234,16 +240,16 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\asyn
     public final void invoke(
             Request request, AsyncResultCallback<Response> resultCallback, Handler handler) {
         Handler h = new Handler(handler.getLooper(), this);
-        sendRequestMessage(request, h.obtainMessage(0, resultCallback));
+        sendRequestMessage(request, h.obtainMessage(0, resultCallback)); // <--
     }
 
 frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\OpenLogicalChannelInvocation.java
     @Override
     protected void sendRequestMessage(String aid, Message msg) {
-        mCi.iccOpenLogicalChannel(aid, 0, msg);
+        mCi.iccOpenLogicalChannel(aid, 0, msg); // <--
     }
 ```
-10. 之后就是调用RILC的接口了：
+10. 之后就是调用`RILC`的接口了：
 ```
 frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
     @Override
@@ -263,7 +269,7 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
             }
 
             try {
-                radioProxy.iccOpenLogicalChannel(rr.mSerial, convertNullToEmptyString(aid), p2);
+                radioProxy.iccOpenLogicalChannel(rr.mSerial, convertNullToEmptyString(aid), p2); // <--
             } catch (RemoteException | RuntimeException e) {
                 handleRadioProxyExceptionForRR(rr, "iccOpenLogicalChannel", e);
             }
@@ -272,6 +278,60 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
 ```
 11. 第二步，调用`sendCommand()`向底层发送数据。
 ```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\ApduSender.java
+    private void sendCommand(
+            List<ApduCommand> commands,
+            int index,
+            AsyncResultCallback<byte[]> resultCallback,
+            Handler handler) {
+        ApduCommand command = commands.get(index);
+        mTransmitApdu.invoke(command, new AsyncResultCallback<IccIoResult>() { // <--
+            @Override
+            public void onResult(IccIoResult response) {
+```
+
+12. `mTransmitApdu.invoke`会调用抽象函数`sendRequestMessage`，在实现类中：
+```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\TransmitApduLogicalChannelInvocation.java
+    @Override
+    protected void sendRequestMessage(ApduCommand command, Message msg) {
+        Rlog.v(LOG_TAG, "Send: " + command);
+        mCi.iccTransmitApduLogicalChannel(command.channel, command.cla | command.channel,
+                command.ins, command.p1, command.p2, command.p3, command.cmdHex, msg); // <-- 详见下13
+    }
+```
+13. 这里看出原生代码有一个bug。`iccTransmitApduLogicalChannel`的第二个参数是`cla`，这里是`cla | channel`。这样下发到RILC的数据会有问题的，概率性返回`ERROR`。
+```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
+    public void iccTransmitApduLogicalChannel(int channel, int cla, int instruction,
+                                              int p1, int p2, int p3, String data,
+                                              Message result) {
+        if (channel <= 0) {
+            throw new RuntimeException(
+                    "Invalid channel in iccTransmitApduLogicalChannel: " + channel);
+        }
+
+        IRadio radioProxy = getRadioProxy(result);
+        if (radioProxy != null) {
+            RILRequest rr = obtainRequest(RIL_REQUEST_SIM_TRANSMIT_APDU_CHANNEL, result,
+                    mRILDefaultWorkSource);
+
+            // ...
+
+            SimApdu msg = createSimApdu(channel, cla, instruction, p1, p2, p3, data);
+
+            try {
+                radioProxy.iccTransmitApduLogicalChannel(rr.mSerial, msg); // <--
+            } catch (RemoteException | RuntimeException e) {
+                handleRadioProxyExceptionForRR(rr, "iccTransmitApduLogicalChannel", e);
+            }
+        }
+    }
+```
+14. 底层消息回来之后，会走到`onResult()`的回调函数里。 
+```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\ApduSender.java
+
     private void sendCommand(
             List<ApduCommand> commands,
             int index,
@@ -280,5 +340,180 @@ frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
         ApduCommand command = commands.get(index);
         mTransmitApdu.invoke(command, new AsyncResultCallback<IccIoResult>() {
             @Override
-            public void onResult(IccIoResult response) {
+            public void onResult(IccIoResult response) { // <--
+                // A long response may need to be fetched by multiple following-up APDU
+                // commands. Makes sure that we get the complete response.
+                getCompleteResponse(command.channel, response, null /* responseBuilder */,
+                        new AsyncResultCallback<IccIoResult>() {
+                            @Override
+                            public void onResult(IccIoResult fullResponse) {
+                                logv("Full APDU response: " + fullResponse);
+
+                                int status = (fullResponse.sw1 << 8) | fullResponse.sw2;
+                                if (status != STATUS_NO_ERROR) { // <-- 详见下15
+                                    closeAndReturn(command.channel, null /* response */,
+                                            new ApduException(status), resultCallback, handler); // <-- 详见下16
+                                    return;
+                                }
+
+                                // Last command
+                                if (index == commands.size() - 1) {
+                                    closeAndReturn(command.channel, fullResponse.payload,
+                                            null /* exception */, resultCallback, handler);
+                                    return;
+                                }
+
+                                // Sends the next command
+                                sendCommand(commands, index + 1, resultCallback, handler);
+                            }
+                        }, handler);
+            }
+        }, handler);
+    }
 ```
+15. 这里看出原生代码的另一个bug，在判断`IccIoResult`的返回结果时，只判断了`0x9000`。而实际上在`IccIoResult.getErrorString()`的错误码定义里，`0x90,0x91,0x92（部分）`都是`success`的。同样的，我们从EUICC的协议规范也可以看到这一点（此处省略）。
+```
+    private String getErrorString() {
+        // Errors from 3gpp 11.11 9.4.1
+        // Additional Errors from ETSI 102.221
+        //
+        // All error codes below are copied directly from their respective specification
+        // without modification except in cases where necessary string formatting has been omitted.
+        switch(sw1) {
+            case 0x90: return null; // success
+            case 0x91: return null; // success
+            //Status Code 0x92 has contradictory meanings from 11.11 and 102.221 10.2.1.1
+            case 0x92:
+                if (sw2 >> 4 == 0) {
+                    return "command successful but after using an internal update retry routine";
+                }
+                switch(sw2) {
+                    case 0x40: return "memory problem";
+                }
+                break;
+```
+16. 第三步，如果没有其他命令要发送，关闭Channel（在14.中的`closeAndReturn`）。
+```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\ApduSender.java
+    private void closeAndReturn(
+            int channel,
+            @Nullable byte[] response,
+            @Nullable Throwable exception,
+            AsyncResultCallback<byte[]> resultCallback,
+            Handler handler) {
+        mCloseChannel.invoke(channel, new AsyncResultCallback<Boolean>() { // <--
+            @Override
+            public void onResult(Boolean aBoolean) {
+                synchronized (mChannelLock) {
+                    mChannelOpened = false;
+                }
+
+                if (exception == null) {
+                    resultCallback.onResult(response);
+                } else {
+                    resultCallback.onException(exception);
+                }
+            }
+        }, handler);
+    }
+    
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\apdu\CloseLogicalChannelInvocation.java
+    @Override
+    protected void sendRequestMessage(Integer channel, Message msg) {
+        Rlog.v(LOG_TAG, "Channel: " + channel);
+        mCi.iccCloseLogicalChannel(channel, msg); // <--
+    }
+
+frameworks\opt\telephony\src\java\com\android\internal\telephony\RIL.java
+    @Override
+    public void iccCloseLogicalChannel(int channel, Message result) {
+        IRadio radioProxy = getRadioProxy(result);
+        if (radioProxy != null) {
+            RILRequest rr = obtainRequest(RIL_REQUEST_SIM_CLOSE_CHANNEL, result,
+                    mRILDefaultWorkSource);
+
+            if (RILJ_LOGD) {
+                riljLog(rr.serialString() + "> " + requestToString(rr.mRequest) + " channel = "
+                        + channel);
+            }
+
+            try {
+                radioProxy.iccCloseLogicalChannel(rr.mSerial, channel); // <--
+            } catch (RemoteException | RuntimeException e) {
+                handleRadioProxyExceptionForRR(rr, "iccCloseLogicalChannel", e);
+            }
+        }
+    }
+```
+
+17. `EuiccCard`收到返回结果。刷新值并且通知其他注册回调的模块。
+```
+frameworks\opt\telephony\src\java\com\android\internal\telephony\uicc\euicc\EuiccCard.java
+
+    public void getEid(AsyncResultCallback<String> callback, Handler handler) {
+        if (mEid != null) {
+            AsyncResultHelper.returnResult(mEid, callback, handler);
+            return;
+        }
+        sendApdu(
+                newRequestProvider((RequestBuilder requestBuilder) ->
+                        requestBuilder.addStoreData(Asn1Node.newBuilder(Tags.TAG_GET_EID)
+                                .addChildAsBytes(Tags.TAG_TAG_LIST, new byte[] {Tags.TAG_EID})
+                                .build().toHex())),
+                (byte[] response) -> {
+                    String eid = IccUtils.bytesToHexString(parseResponse(response)
+                            .getChild(Tags.TAG_EID).asBytes());
+                    synchronized (mLock) {
+                        mEid = eid;      // <-- EID的结果回来记录
+                        mCardId = eid;
+                    }
+                    return eid;
+                },
+                callback, handler);
+
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    protected void loadEidAndNotifyRegistrants() {
+        Handler euiccMainThreadHandler = new Handler();
+        AsyncResultCallback<String> cardCb = new AsyncResultCallback<String>() {
+            @Override
+            public void onResult(String result) {
+                if (mEidReadyRegistrants != null) {
+                    mEidReadyRegistrants.notifyRegistrants(new AsyncResult(null, null, null));       // <-- EID的结果通知其他注册监听的模块
+                }
+            }
+
+            @Override
+            public void onException(Throwable e) {
+                // Still notifying registrants even getting eid fails.
+                if (mEidReadyRegistrants != null) {
+                    mEidReadyRegistrants.notifyRegistrants(new AsyncResult(null, null, null));
+                }
+                mEid = "";
+                mCardId = "";
+                Rlog.e(LOG_TAG, "Failed loading eid", e);
+            }
+        };
+        getEid(cardCb, euiccMainThreadHandler);
+    }
+```
+18. 目前原生代码中，`UiccProfile`有注册`EID_READY`的消息。主要是更新`ESIM卡`状态。
+```
+    @VisibleForTesting
+    public final Handler mHandler = new Handler() {
+        @Override
+        public void handleMessage(Message msg) {
+            // ...
+            switch (msg.what) {
+                case EVENT_NETWORK_LOCKED:
+                    mNetworkLockedRegistrants.notifyRegistrants();
+                    // intentional fall through
+                case EVENT_RADIO_OFF_OR_UNAVAILABLE:
+                case EVENT_ICC_LOCKED:
+                case EVENT_APP_READY:
+                case EVENT_RECORDS_LOADED:
+                case EVENT_EID_READY:          // <--
+                    if (VDBG) log("handleMessage: Received " + msg.what);
+                    updateExternalState();
+                    break;
+```
+（本章完）
