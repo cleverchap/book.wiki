@@ -1,6 +1,6 @@
 **[Android篇]**
 
-[1) Android笔记——EuiccCard对象的创建及EID的获取](https://github.com/cleverchap/book/wiki/Android笔记——EuiccCard对象的创建及EID的获取)
+[1) Android笔记——EuiccCard对象的创建及EID的获取](https://github.com/cleverchap/book/wiki/EuiccCard对象的创建及EID的获取)
 
 [2) Android笔记——EuiccCard卡账户的更新](https://github.com/cleverchap/book/wiki/EuiccCard%E5%8D%A1%E8%B4%A6%E6%88%B7%E7%9A%84%E6%9B%B4%E6%96%B0)
 
