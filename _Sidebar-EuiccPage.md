@@ -1,0 +1,1 @@
+（1）[Android笔记——EuiccCard对象的创建及EID的获取](https://github.com/cleverchap/book/wiki/Android%E7%AC%94%E8%AE%B0%E2%80%94%E2%80%94EuiccCard%E5%AF%B9%E8%B1%A1%E7%9A%84%E5%88%9B%E5%BB%BA%E5%8F%8AEID%E7%9A%84%E8%8E%B7%E5%8F%96)
