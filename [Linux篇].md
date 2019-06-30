@@ -1,1 +1,0 @@
-1. 统计文件个数:`find . -name "*.java" |wc -l`
