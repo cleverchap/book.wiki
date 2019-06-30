@@ -12,4 +12,4 @@
 ***
 
 **[Linux篇]**
-1. Linux常用指令
+[1）Linux常用指令](https://github.com/cleverchap/book/wiki/Linux%E5%B8%B8%E7%94%A8%E6%8C%87%E4%BB%A4)
