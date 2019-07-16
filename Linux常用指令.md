@@ -932,3 +932,197 @@ class EtsInfo:
 if __name__ == '__main__':
     get_content_list()
 ```
+
+RP：
+```
+pass_number_map = {}
+fail_number_map = {}
+
+
+def parser_result_file(__output_file_path, __test_result_file, test_content_map):
+    print(test_content_map)
+    my_file = open(__output_file_path, encoding='UTF-8')
+    # for one_result in test_content_map:
+    #     print(one_result)
+    my_file = open(__test_result_file, encoding='UTF-8')
+    list_of_all_the_lines = my_file.readlines()
+    current_class = ""
+    for line in list_of_all_the_lines:
+        line = line.strip()
+        if line.startswith("java"):
+            continue
+        if line.startswith("at"):
+            continue
+        if len(line) == 0:
+            continue
+        print(line)
+        if line.startswith("com."):
+            colon_index = line.find(":")
+            current_class = line[:colon_index]
+            pass_number_map[current_class] = line.__len__() - colon_index - 1
+            fail_number_map[current_class] = 0
+            # print(current_class + str(line.__len__() - colon_index - 1))
+        if line.startswith("Error in"):
+            fail_number_map[current_class] = fail_number_map[current_class] + 1
+            method_name = line[len("Error in "): line.find("(")]
+            if method_name.find("[") != -1:
+                print("find [" + str(method_name.find("[")))
+                method_name = method_name[:method_name.find("[")]
+            print("method:" + method_name)
+            class_name = line[line.rfind("(") + 1: line.rfind(")")]
+            print("class:" + class_name)
+            ets_result = test_content_map[class_name + "#" + method_name]
+            ets_result.set_result("Fail")
+        if line.startswith("."):
+            pass_number_map[current_class] = pass_number_map[current_class] + line.__len__()
+            # print(current_class + str(line.__len__()))
+    print(test_content_map)
+    pass
+```
+
+COLLECt:
+```
+import os
+import com.cc.python.interfacecount.check_project_list as project_list
+from com.cc.python.interfacecount.CommonApi import GET_ETS_INFO, code_root
+from com.cc.python.interfacecount.ResultParser import parser_result_file
+
+test_content_list = []
+test_content_map = {}
+
+
+class EtsResult:
+    def __init__(self, class_name, method_name, current_result="Pass", history_result=None) -> None:
+        super().__init__()
+        self.class_name = class_name
+        self.method_name = method_name
+        self.current_result = current_result
+        self.history_result = history_result
+
+    def set_result(self, current_result, history_result=None):
+        self.current_result = current_result
+        self.history_result = history_result
+
+    def __str__(self) -> str:
+        return self.class_name + "\t" + self.method_name + "\t" + self.current_result + "\t" + self.history_result
+
+
+def deal_one_file(__file_path):
+    my_file = open(__file_path, encoding='UTF-8')
+    list_of_all_the_lines = my_file.readlines()
+    class_name = os.path.basename(os.path.realpath(__file_path))
+    index = __file_path.index(code_root)
+    relative_path = __file_path[len(code_root):]
+    current_method_name = "setUp_or_tearDown"
+    for line in list_of_all_the_lines:
+        # 去掉前后多余空格和换行符
+        line = line.strip()
+        # 过滤空行
+        if len(line) == 0:
+            continue
+        # 过滤注释
+        if line.startswith("//"):
+            continue
+        if line.startswith("*"):
+            continue
+        if line.startswith("/*"):
+            continue
+        # 过滤指定关键字
+        if line.startswith("package"):
+            continue
+        if line.startswith("import"):
+            continue
+        if line.startswith("private"):
+            continue
+        if line.startswith("}"):
+            continue
+        if line.startswith("public void test"):
+            current_method_name = line.split(" ")[2]
+            left_bracket_index = current_method_name.index('(')
+            current_method_name = current_method_name[:left_bracket_index]
+            print(current_method_name)
+            # 统计历史运行结果的
+            pkg_name_method = get_pkg_name_from_path(relative_path) + "#" + current_method_name
+            # 暂时不写到文件里
+            # print(pkg_name_method, file=output_file)
+            test_content_map[pkg_name_method] = EtsResult(get_pkg_name_from_path(relative_path), current_method_name)
+        # 统计历史ETS用例的，让他统计去，不管它
+        all_include_patch_method_content = relative_path + "#" + current_method_name + "@" + line
+        test_content_list.append(all_include_patch_method_content)
+    pass
+
+
+def get_pkg_name_from_path(_relative_path):
+    src_index = _relative_path.find('src')
+    _relative_path = _relative_path[src_index + 4:]
+    _relative_path = _relative_path.replace(".java", "").replace("\\", ".")
+    return _relative_path
+
+
+def deal_one_folder(__root_dir):
+    for __root, __dirs, __files in os.walk(__root_dir):
+        # 遍历某目录下的所有文件夹与文件的路径、输出中文乱码问题
+        # 参考文章：http://blog.csdn.net/yongh701/article/details/46907383
+        if '.git' in __root:
+            continue
+        # print(__root, __dirs, __files)
+        for __file in __files:
+            __file_path = os.path.join(__root, __file)
+            if __file_path.endswith(".java"):
+                deal_one_file(__file_path)
+
+
+def get_content_list():
+    if not GET_ETS_INFO:
+        return None
+    for file_or_path in project_list.ets_project_list:
+        full_file_path = code_root + file_or_path
+        print("full_file_path, %s" % full_file_path)
+        if os.path.isdir(full_file_path):
+            deal_one_folder(full_file_path)
+        elif os.path.isfile(full_file_path):
+            deal_one_file(full_file_path)
+        else:
+            print("error: %s" % full_file_path)
+    return test_content_list
+
+
+def get_history_method_test_map(__file_path):
+    if not GET_ETS_INFO:
+        return None
+    print(__file_path)
+    try:
+        my_file = open(__file_path, "r", encoding='UTF-8')
+    except FileNotFoundError:
+        return {}
+    list_of_all_the_lines = my_file.readlines()
+    ets_info_map = {}
+    for line in list_of_all_the_lines:
+        line_split = line.split("\t")
+        class_method_param_return_class = line_split[10]
+        ets_test_has_or_not = line_split[12]
+        ets_test_no = line_split[13]
+        ets_test_content = line_split[14]
+        ets_info_map[class_method_param_return_class] = EtsInfo(ets_test_has_or_not, ets_test_no, ets_test_content)
+    return ets_info_map
+
+
+class EtsInfo:
+    ets_test_has_or_not = False
+    ets_test_no = 0
+    ets_test_content = ""
+
+    def __init__(self, ets_test_has_or_not, ets_test_no, ets_test_content):
+        self.ets_test_has_or_not = ets_test_has_or_not
+        self.ets_test_no = ets_test_no
+        self.ets_test_content = ets_test_content
+        pass
+
+
+if __name__ == '__main__':
+    output_file_path = code_root + "test_.txt"
+    output_file = open(output_file_path, "w+")
+    get_content_list()
+    test_result_path = code_root + "test_result.txt"
+    parser_result_file(output_file_path, test_result_path, test_content_map)
+```
